@@ -1451,6 +1451,64 @@ function syncClosures(){
 map.on("zoomend moveend", syncClosures);
 
 /* ============================================================
+   ROADSIDE PUBLIC GROUND (Swan Valley pilot, from ROADSIDE in rivers-data.js)
+
+   River stretches where a public road runs within 150 m and the bank between
+   is public land (BLM Surface Management Agency). A dashed olive band, the
+   Parking & access chip's colour: not violet (fished) and not red tape
+   (closures). It marks public ground, not a signed pull-off, and says so.
+   Declared above LAYER_CHIPS, which reads roadsideLayer at startup.
+   ============================================================ */
+const roadsidePane = map.createPane("roadsidePane");
+roadsidePane.style.zIndex = 414;          // over the focused river copy (412) and its destination dot (413), under the current (415): at 411 the gold casing buried the band on exactly the river you opened
+const roadsideLayer = L.layerGroup();     // off at launch; on with the Parking & access chip
+const roadsideShapes = [];
+const ROADSIDE_MIN_ZOOM = 11;
+const ROADSIDE_COLOR = "#5b6e3a";
+function roadsidePopupHTML(e, mid){
+  const law = typeof ACCESS_LAW !== "undefined" && ACCESS_LAW.ID;
+  const lo = e.distM[0], hi = e.distM[1];
+  return `<div class="ag-pop tl-pop">`+
+    `<div class="tl-title">Roadside public ground</div>`+
+    `<div>${fbEsc(e.road || "An unnamed road")} runs ${lo}\u2013${hi} m from the river on river ${e.side === "L" ? "left" : "right"}; `+
+      `the bank between is ${fbEsc(e.manager)} land (BLM Surface Management Agency).</div>`+
+    (law ? `<div class="tl-label">Idaho stream access:</div><div>${fbEsc(law.head)}</div>` : "")+
+    `<div class="ag-note">Marks public ground, not a signed turnout. Pull off only where it\u2019s safe and legal.</div>`+
+    `<div class="ag-note" style="font-size:10.5px">Source: ${fbEsc(e.src)}</div>`+
+    dirLinkHTML(mid, "Driving directions")+`</div>`;
+}
+(typeof ROADSIDE === "undefined" ? [] : ROADSIDE).forEach(e => {
+  const ll = decodePolyline(e.cz);
+  if(ll.length < 2) return;
+  const mid = ll[Math.floor(ll.length / 2)];
+  // a transparent wide line under the band so a thumb can hit it
+  const hit = L.polyline(ll, {pane:"roadsidePane", color:ROADSIDE_COLOR, weight:18, opacity:0,
+    lineCap:"round", lineJoin:"round"});
+  // 12 px with butt dashes: at 7 px the olive vanished into the dark river line and its gold casing
+  const band = L.polyline(ll, {pane:"roadsidePane", color:ROADSIDE_COLOR, weight:12, opacity:.9,
+    lineCap:"butt", lineJoin:"round", dashArray:"9 6", interactive:false});
+  hit.bindPopup(() => roadsidePopupHTML(e, mid), {maxWidth:270, className:"ag-popup"});
+  hit._rsRiver = e.river;                  // tappable only while its river is open: see syncRoadside
+  roadsideShapes.push(hit, band);
+});
+/* Zoom-gated like the closures: at regional zoom they are a few pixels of stipple.
+   Zoom is fractional (zoomSnap .25), so compare with >=.
+   The tap target is added only while its river is focused. The bands sit over
+   the river lines (z414 over 410), so with a hit line always there a tap on
+   the South Fork along a band opened the popup instead of the river. Now the
+   first tap opens the river, and a tap on a band then explains it. */
+function syncRoadside(){
+  const on = !zonesShown && map.getZoom() >= ROADSIDE_MIN_ZOOM;
+  roadsideShapes.forEach(l => {
+    const want = on && (!l._rsRiver || l._rsRiver === focusId);
+    const has = roadsideLayer.hasLayer(l);
+    if(want && !has) roadsideLayer.addLayer(l);
+    else if(!want && has) roadsideLayer.removeLayer(l);
+  });
+}
+map.on("zoomend", syncRoadside);
+
+/* ============================================================
    FLOW ANIMATION — a slow travelling highlight down each river.
 
    It is a dashed overlay stroke whose dash offset animates, which makes the
@@ -5891,7 +5949,7 @@ window.addEventListener("keydown", e => { if(e.key==="Escape" && bookEl.classLis
 /* ---------- Report an issue ----------
    Sends river, issue text, optional email and the app version to Supabase
    (js/config.js). Nothing else — no location. Draft survives a dropped signal. */
-const APP_VERSION = "flyroutes-v63";
+const APP_VERSION = "flyroutes-v64";
 const reportEl = $("#report"), rpForm = $("#report-form");
 let rpRiverId = null;
 function rpNames(){
@@ -6708,6 +6766,7 @@ function showZones(){
   if(typeof syncLakes === "function") syncLakes();
   if(typeof syncDepth === "function") syncDepth();
   if(typeof syncClosures === "function") syncClosures();
+  if(typeof syncRoadside === "function") syncRoadside();
   // Fit the covered area rather than a fixed zoom: z4 fills a laptop but
   // shows a fraction of the country on a phone, which is the screen this
   // actually gets opened on.
@@ -6731,6 +6790,7 @@ function hideZones(){
   if(typeof syncLakes === "function") syncLakes();
   if(typeof syncDepth === "function") syncDepth();
   if(typeof syncClosures === "function") syncClosures();
+  if(typeof syncRoadside === "function") syncRoadside();
   statsSoon();                        // Change Region can close the chooser without moving the map
 }
 
@@ -6740,6 +6800,7 @@ syncRegionLabels();
 syncFlow();
 syncLakes();
 syncClosures();
+syncRoadside();
 
 /* Change Region button — always available, so you can get back to the
    chooser without hunting for the right zoom level. Top *left*, under the app bar
@@ -6851,7 +6912,7 @@ TIER_KEYS.forEach(k => {
 const LAYER_CHIPS = [
   ["fished",  "Where I’ve fished", [fishedLayer],                   FISHED_COLOR],
   ["ramps",   "Boat ramps",         [rampLayer],                     "#e07b1a"],
-  ["access",  "Parking &amp; access", [wadeLayer, poiLayers.parking], "#5b6e3a"],
+  ["access",  "Parking &amp; access", [wadeLayer, poiLayers.parking, roadsideLayer], "#5b6e3a"],
   ["gauges",  "Gauges",             [gaugeLayer],                    "#2b7fb8"],
   ["hazards", "Hazards &amp; closures", [hazardLayer, closureLayer], "#3b4a56"],
   ["bridges", "Bridge access",      [bridgeLayer],                   "#8a7560"],
@@ -7257,6 +7318,7 @@ function focusRiver(r, fit, at){
   syncMarkers(); syncLabels(); markFocusFlow(); syncIconLayers(); iconNudge();
   if(fit) fitFocus(r, at);
   syncFlow();                                   // this river first in the animation budget
+  syncRoadside();                               // its roadside bands become tappable
 }
 function unfocusRiver(){
   setRiverDest(null);                          // always: the spot belongs to the sheet that is closing
@@ -7270,6 +7332,7 @@ function unfocusRiver(){
   map.getContainer().classList.remove("rv-focus");
   drawFocus();                                  // with no focus, this just clears it
   syncMarkers(); syncLabels(); markFocusFlow(); syncIconLayers(); syncFlow();
+  syncRoadside();
 }
 /* The sheet closes in many places — ✕, a drag down, a float section on a
    phone, the tour backing out — so the class is watched rather than every
