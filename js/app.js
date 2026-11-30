@@ -2768,15 +2768,28 @@ map.on("zoomend", syncMarkers);
 function apIcon(p, sel){ return L.divIcon({className:"", html:`<div class="ap ${p.role} ${sel}">${apGlyph(p)}</div>`, iconSize:[28,28], iconAnchor:[14,14]}); }
 function roleWord(r){ return {launch:"Put-in (boat launch)", takeout:"Take-out (boat ramp)", both:"Put-in & take-out ramp", wade:"Wade-fishing access"}[r]; }
 
-/* Google Maps driving directions. With no origin Google starts from the phone's own
-   location (on iPhone the Google Maps app opens when it is installed). Only the
-   destination's coordinates go in the URL. Takes [lat,lng] or an L.LatLng. */
+/* Driving directions. Google gets the destination alone, with no origin, so it starts from
+   the phone's own location (an origin would switch off the Google Maps app's turn-by-turn
+   Start). Google's docs ask for the comma inside a coordinate pair as %2C. On iPhone a second,
+   smaller Apple Maps link sits beside it. Both take [lat,lng] or an L.LatLng. */
+function dirCoord(x){
+  const a = Array.isArray(x) ? x : [x.lat, x.lng];
+  return Number(a[0]).toFixed(6)+"%2C"+Number(a[1]).toFixed(6);
+}
 function gmapsDirURL(dest, origin){
-  const c = x => { const a = Array.isArray(x) ? x : [x.lat, x.lng]; return Number(a[0]).toFixed(6)+","+Number(a[1]).toFixed(6); };
-  return "https://www.google.com/maps/dir/?api=1" + (origin ? "&origin="+c(origin) : "") + "&destination="+c(dest) + "&travelmode=driving";
+  return "https://www.google.com/maps/dir/?api=1" + (origin ? "&origin="+dirCoord(origin) : "") + "&destination="+dirCoord(dest) + "&travelmode=driving";
+}
+function appleDirURL(dest){
+  return "https://maps.apple.com/?daddr="+dirCoord(dest)+"&dirflg=d";
+}
+// Read at call time, not load time (LOC_IOS further down is the load-time copy).
+function isIOS(){
+  return /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 }
 function dirLinkHTML(dest, label){
-  return `<a class="dir-link" target="_blank" rel="noopener" href="${gmapsDirURL(dest)}">${label}&nbsp;↗</a>`;
+  const g = `<a class="dir-link" target="_blank" rel="noopener" href="${gmapsDirURL(dest)}">${label}&nbsp;↗</a>`;
+  if(!isIOS()) return g;
+  return `<span class="dir-links">${g}<a class="dir-alt" target="_blank" rel="noopener" href="${appleDirURL(dest)}">Apple Maps&nbsp;↗</a></span>`;
 }
 function rampPopupHTML(p){
   return `<b>${p.name}</b><br><span style="font-size:11px">${p.kind==="parking" ? "Parking" : roleWord(p.role)} · ${p.note}</span>`+
@@ -2819,8 +2832,11 @@ function setRiverDest(d){
    pin or the spot, never a made-up destination. */
 function destRowHTML(r, isLake){
   if(!riverDest || (isLake ? riverDest.lake !== r.id : riverDest.id !== r.id)) return "";
-  if(riverDest.name) return `<div class="dest-row">${dirLinkHTML(riverDest.pos, "Driving directions to "+fbEsc(riverDest.name))}</div>`;
-  return `<div class="dest-row">${dirLinkHTML(riverDest.pos, "Driving directions to the spot you tapped")}
+  // The coordinates are shown so a wrong destination is easy to spot (5 decimals is about 1 m).
+  const pp = Array.isArray(riverDest.pos) ? riverDest.pos : [riverDest.pos.lat, riverDest.pos.lng];
+  const coord = `<div class="dest-coord">${Number(pp[0]).toFixed(5)}, ${Number(pp[1]).toFixed(5)}</div>`;
+  if(riverDest.name) return `<div class="dest-row">${dirLinkHTML(riverDest.pos, "Driving directions to "+fbEsc(riverDest.name))}${coord}</div>`;
+  return `<div class="dest-row">${dirLinkHTML(riverDest.pos, "Driving directions to the spot you tapped")}${coord}
     <div class="dest-note">Google Maps drives to the nearest road, which may be private. Park only at public access.</div></div>`;
 }
 
@@ -5564,7 +5580,7 @@ window.addEventListener("keydown", e => { if(e.key==="Escape" && bookEl.classLis
 /* ---------- Report an issue ----------
    Sends river, issue text, optional email and the app version to Supabase
    (js/config.js). Nothing else — no location. Draft survives a dropped signal. */
-const APP_VERSION = "flyroutes-v61";
+const APP_VERSION = "flyroutes-v62";
 const reportEl = $("#report"), rpForm = $("#report-form");
 let rpRiverId = null;
 function rpNames(){

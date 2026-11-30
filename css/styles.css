@@ -1252,3 +1252,9 @@ details.depthfold{margin:2px 0 0}
 .dest-note{margin-top:6px;font-size:11.5px;line-height:1.35;color:var(--txt-dim)}
 .dest-dot{width:16px;height:16px;box-sizing:border-box;border-radius:50%;background:#1f1915;border:3px solid #fff;
   box-shadow:0 0 0 1px rgba(31,25,21,.45),0 1px 3px rgba(31,25,21,.4)}
+.dir-links{display:flex;flex-wrap:wrap;align-items:center;column-gap:8px}
+.dir-alt{display:inline-flex;align-items:center;min-height:44px;padding:0 4px;box-sizing:border-box;background:none;
+  color:var(--link);font-size:14px;font-weight:600;text-decoration:none}
+.leaflet-popup-content .dir-alt{min-height:36px;margin-top:8px;color:var(--link)}
+.dest-row .dir-links{display:block}
+.dest-coord{margin-top:4px;font-family:"IBM Plex Mono",monospace;font-size:11.5px;color:var(--txt-dim)}
