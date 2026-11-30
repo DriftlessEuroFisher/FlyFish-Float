@@ -471,6 +471,12 @@ button{font:inherit;cursor:pointer;border:none;background:none;color:inherit}
 .lg-sw{flex:0 0 28px;height:4px;border-radius:2px;display:inline-block}
 .lg-focus{background:var(--river);box-shadow:0 0 0 2px #e2b33c}
 .lg-tape{flex:0 0 28px}
+/* "Where I've fished": the band under a river line, at its three strengths */
+.lg-fished-row{flex-wrap:wrap;row-gap:4px}
+.lg-fished{display:inline-flex;align-items:center;gap:10px;flex:0 0 auto}
+.lg-fished span{display:inline-flex;align-items:center;gap:5px;font-size:12px}
+.lg-fished i{position:relative;width:28px;height:12px;border-radius:6px;background:#9b3fc4}
+.lg-fished i::after{content:"";position:absolute;left:3px;right:3px;top:4.5px;height:3px;border-radius:2px;background:var(--river)}
 .lg-chips{display:flex;flex-wrap:wrap;gap:6px 14px}
 .lg-chip{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600}
 .lg-chip i{width:10px;height:10px;border-radius:50%}
@@ -633,6 +639,11 @@ body.zones-open .leaflet-rivers-pane path,
 body.zones-open .leaflet-land-pane path,
 body.zones-open .leaflet-allGauge-pane path{ pointer-events:none !important; }
 body.zones-open .leaflet-zone-pane{ opacity:1; }
+/* "Where I've fished" (app.js WHERE I'VE FISHED): gone while the chooser is
+   up, and faded with the other water while a river is open (that river's
+   own stretches are redrawn at full strength in the focus pane). */
+body.zones-open .leaflet-fished-pane{ display:none; }
+#map.rv-focus .leaflet-fished-pane{ opacity:.32; }
 
 /* Closed water — hazard tape over the river. The bar pulses very slightly so
    it reads as a warning rather than as map furniture; the dashes don't move,
@@ -667,6 +678,9 @@ body.zones-open .leaflet-zone-pane{ opacity:1; }
    size smaller, so it reads as part of the chip above it, not a ninth chip */
 #chipbar .menupanel button.sub{margin:-1px 0 2px 18px;min-width:132px;min-height:34px;font-size:12px}
 #chipbar .menupanel button.sub[hidden]{display:none}
+/* the line under "Where I've fished" while there is nothing to show yet */
+#chipbar .chip-cap{margin:-1px 0 3px 18px;max-width:200px;font-size:12px;line-height:1.35;color:var(--txt-dim)}
+#chipbar .chip-cap[hidden]{display:none}
 /* Species picker under the class chips (app.js "SPECIES FILTER"). A native
    select, so an iPhone gets its own picker wheel; 16 px so iOS never zooms
    to it. The line under it says what the pick leaves out. */
@@ -917,6 +931,7 @@ details.depthfold{margin:2px 0 0}
 .fbt-main{flex:1 1 140px;min-width:0;display:flex;flex-direction:column;gap:1px}
 .fbt-when{font-size:13px;font-weight:600;color:var(--txt)}
 .fbt-note{font-size:12px;color:var(--txt-dim);line-height:1.35;overflow-wrap:anywhere}
+.fbt-nospot{font-size:12px;color:var(--txt-dim);line-height:1.35;font-style:italic}
 /* Conditions saved with a trip: quieter than the note, and allowed to wrap —
    a forecast line runs past 375 px with a long NWS phrase in it. */
 .fbt-cond{font-size:12px;color:var(--txt-dim);line-height:1.35;overflow-wrap:anywhere}
@@ -1249,12 +1264,12 @@ details.depthfold{margin:2px 0 0}
 .ag-pop a.dir-link{font-size:14px;display:inline-flex}
 .dest-row{margin:0 0 10px}
 .dest-row .dir-link{display:flex;width:100%}
-.dest-note{margin-top:6px;font-size:11.5px;line-height:1.35;color:var(--txt-dim)}
-.dest-dot{width:16px;height:16px;box-sizing:border-box;border-radius:50%;background:#1f1915;border:3px solid #fff;
-  box-shadow:0 0 0 1px rgba(31,25,21,.45),0 1px 3px rgba(31,25,21,.4)}
 .dir-links{display:flex;flex-wrap:wrap;align-items:center;column-gap:8px}
 .dir-alt{display:inline-flex;align-items:center;min-height:44px;padding:0 4px;box-sizing:border-box;background:none;
   color:var(--link);font-size:14px;font-weight:600;text-decoration:none}
 .leaflet-popup-content .dir-alt{min-height:36px;margin-top:8px;color:var(--link)}
 .dest-row .dir-links{display:block}
 .dest-coord{margin-top:4px;font-family:"IBM Plex Mono",monospace;font-size:11.5px;color:var(--txt-dim)}
+.dest-note{margin-top:6px;font-size:11.5px;line-height:1.35;color:var(--txt-dim)}
+.dest-dot{width:16px;height:16px;box-sizing:border-box;border-radius:50%;background:#1f1915;border:3px solid #fff;
+  box-shadow:0 0 0 1px rgba(31,25,21,.45),0 1px 3px rgba(31,25,21,.4)}

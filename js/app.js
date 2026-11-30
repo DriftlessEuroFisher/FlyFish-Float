@@ -1860,8 +1860,12 @@ function fbMigrateV1(saved, raw){
    is told (fbSaveWarn). A recorded lake trip is the exception — it can't be
    recreated, so it stays live rather than vanish (laketrip.js). */
 function fbPersist(){
-  try{ return lsSetSafe(FB_KEY, JSON.stringify(fbState)); }
-  catch(e){ return false; }
+  let ok = false;
+  try{ ok = lsSetSafe(FB_KEY, JSON.stringify(fbState)); }
+  catch(e){ ok = false; }
+  // every trip, float and import write lands here: the fished stretches follow what was saved, never what wasn't
+  if(ok) fishedSoon();
+  return ok;
 }
 const FB_FULL_MSG = "Couldn't save — this phone's storage is full";
 let fbWarnAt = 0;
@@ -1905,10 +1909,17 @@ function fbTrips(kind, water){
   return fbState.trips.filter(t => t.kind===kind && t.water===water).reverse()
     .sort((a,b) => fbTripSort(b).localeCompare(fbTripSort(a)));
 }
-function fbAddTrip(kind, water, day, time, src, at, note, wtUser){
+/* `where` (river tap trips only): {pos:[lat,lng]}, the spot ✓ Fished was
+   tapped from, or {span:[[lat,lng],[lat,lng]]}, the stretch the walking card
+   saw walked. Rounded to 5 decimals (about a metre). See WHERE I'VE FISHED. */
+function fbAddTrip(kind, water, day, time, src, at, note, wtUser, where){
   const t = {id:fbNewId(), kind, water, day, time:time||null, src, at:at||null};
   if(note && note.trim()) t.note = note.trim().slice(0, 500);
   if(kind==="lake" && wtUser!=null && isFinite(wtUser)) t.wtUser = wtUser;
+  if(kind==="river" && where){
+    if(Array.isArray(where.span) && fbValidPt(where.span[0]) && fbValidPt(where.span[1])) t.span = where.span.map(fbRoundPt);
+    else if(fbValidPt(where.pos)) t.pos = fbRoundPt(where.pos);
+  }
   fbState.trips.push(t);
   if(!fbPersist()){                    // not saved, so not logged
     fbState.trips = fbState.trips.filter(x => x !== t);
@@ -1928,6 +1939,7 @@ function fbDelTrip(id){
 /* Only day, time, note and (lakes) the user's water temp can change. Moving a
    trip's day or time makes it a manual entry: whatever was true at the moment
    of the tap no longer describes it, so its conditions snapshot goes too.
+   Its `pos` / `span` stay: a changed day or time doesn't move where it was.
    A note or a water temp alone leaves a tap trip a tap trip. A tracked trip
    keeps its day and time whatever the patch says: they are when the track
    was recorded, and its point times count from that moment. */
@@ -1949,6 +1961,297 @@ function fbEditTrip(id, patch){
   return t;
 }
 
+/* ============================================================
+   WHERE I'VE FISHED — the stretches you have fished, in violet.
+
+   Only the water actually fished is marked, never the whole river:
+     - a ✓ Fished river trip with a `pos`: 500 m either way along the line
+       from where it was logged, on that piece of the line only (a gap
+       between pieces is a lake or a boundary, so a stretch never jumps one);
+     - a walking-card trip with a `span`: from where the walk started to
+       where Start fishing was tapped, plus 250 m past each end (both ends
+       on different pieces: 500 m round each instead);
+     - a float (fbState.floats): the part of its section it covered. A
+       completed float fills the section put-in to take-out; an unfinished
+       one is stored as miles done from the put-in (finished floats keep no
+       log), so it covers that much from the put-in.
+   A trip with no spot (typed in, migrated, or logged with no fresh, close,
+   accurate fix) draws nothing, and its row in the Trips list says so. A
+   lake trip counts for the whole lake, which gets a violet outline.
+
+   One representation for all three: ~100 m bins along the river's BAKED
+   line (r.coords, piece by piece), not the drawn one, which refinement
+   replaces from zoom 13. Each trip or float adds 1 to every bin it marks,
+   once; a bin's count picks its bucket (1, 2–4, 5+), and neighbouring bins
+   of one bucket are drawn as one line. Bins are built only for rivers that
+   have a stretch, and the whole thing is rebuilt only when the signature of
+   the trips and floats changes (fishedSoon, from every successful
+   fbPersist).
+
+   fishedIds is declared here, above tierShown(), on purpose: tierPicked()
+   reads it while the river layers are first built, and declared next to
+   the drawing code further down it would still be in its temporal dead
+   zone at that call (the PARK_INFO trap).
+   ============================================================ */
+const fishedIds = new Set();          // rivers with a fished stretch: past the class filter while the chip is on
+let fishedChipOn = true;              // the "Where I've fished" chip, the one Map Icons chip that starts on
+const fishedPane = map.createPane("fishedPane");
+fishedPane.style.zIndex = 409;        // just under the river lines (410): a highlighter, the trout colours stay on top
+fishedPane.style.pointerEvents = "none";
+const fishedLayer = L.layerGroup();   // switched by its chip (LAYER_CHIPS), filled by syncFished()
+const FISHED_COLOR = "#9b3fc4";       // violet: used nowhere else on the map
+const FISHED_BIN_M = 100;
+const FISHED_SPOT_M = 500;            // a logged spot marks this far either way along the line
+const FISHED_SPAN_PAD_M = 250;        // a walked span runs this far past each end
+const FISHED_FLOAT_M = 60;            // a bin is on a floated slice when its middle is this close to the route
+const FISHED_SNAP_MAX_M = 1000;       // a spot further than this from the baked line marks nothing
+const FISHED_POS_AGE_MS = 2 * 60000;  // ✓ Fished takes the blue dot's last fix only if it is this fresh…
+const FISHED_POS_ACC_M = 50;          // …this accurate…
+const FISHED_POS_LINE_M = 150;        // …and this close to the river's line
+const FISHED_MIN_W = 10;              // keeps a 1 km stretch visible at zoom 8
+// by bucket: 1 trip, 2–4, 5+. dw is added to the river's own weight.
+const FISHED_STYLE = {1:{dw:7, op:.50}, 2:{dw:9, op:.70}, 3:{dw:11, op:.90}};
+const fishedBucket = n => n >= 5 ? 3 : n >= 2 ? 2 : n >= 1 ? 1 : 0;
+const fishedExempt = id => fishedChipOn && fishedIds.has(id);
+
+function fbValidPt(p){
+  return Array.isArray(p) && p.length === 2 && Number.isFinite(p[0]) && Number.isFinite(p[1])
+    && Math.abs(p[0]) <= 90 && Math.abs(p[1]) <= 180;
+}
+function fbRoundPt(p){ return [Math.round(p[0] * 1e5) / 1e5, Math.round(p[1] * 1e5) / 1e5]; }
+const fbTripHasSpot = t => t.kind === "river" && (fbValidPt(t.pos) || (Array.isArray(t.span) && fbValidPt(t.span[0]) && fbValidPt(t.span[1])));
+// The rivers that will have a stretch, from the book alone (no geometry): enough
+// for tierShown() at startup. fishedRebuild() narrows it to rivers that drew.
+fbState.trips.forEach(t => { if(fbTripHasSpot(t)) fishedIds.add(t.water); });
+(fbState.floats || []).forEach(f => { if(f && typeof f.river === "string") fishedIds.add(f.river); });
+
+/* A river's baked line in ~100 m bins, per piece. Rebuilt only if r.coords
+   was replaced (an NHD snap), like walkBox. */
+const fishedBins = new Map();
+function fishedBinsOf(r){
+  const e = fishedBins.get(r.id);
+  if(e && e.c === r.coords) return e;
+  const pieces = !r.coords || !r.coords.length ? [] : isMulti(r.coords) ? r.coords : [r.coords];
+  const out = {c:r.coords, pieces:pieces.map(pc => {
+    const cum = [0];
+    for(let i = 1; i < pc.length; i++) cum.push(cum[i-1] + walkDist(pc[i-1][0], pc[i-1][1], pc[i][0], pc[i][1]));
+    const len = cum[cum.length-1], n = Math.max(1, Math.round(len / FISHED_BIN_M));
+    return {pts:pc, cum, len, n, bl:len / n};
+  })};
+  fishedBins.set(r.id, out);
+  return out;
+}
+// The point m metres along a piece, and the line between two such points.
+function fishedAt(pc, m){
+  const {pts, cum} = pc;
+  if(pts.length < 2) return pts[0];
+  m = Math.max(0, Math.min(pc.len, m));
+  let i = 1; while(i < cum.length - 1 && cum[i] < m) i++;
+  const seg = cum[i] - cum[i-1], t = seg ? (m - cum[i-1]) / seg : 0;
+  return [pts[i-1][0] + (pts[i][0] - pts[i-1][0]) * t, pts[i-1][1] + (pts[i][1] - pts[i-1][1]) * t];
+}
+function fishedSlice(pc, a, b){
+  const out = [fishedAt(pc, a)];
+  for(let i = 0; i < pc.pts.length; i++) if(pc.cum[i] > a && pc.cum[i] < b) out.push(pc.pts[i]);
+  out.push(fishedAt(pc, b));
+  return out;
+}
+// Nearest piece and metres along it, or null if nothing is within FISHED_SNAP_MAX_M.
+function fishedSnap(bins, p){
+  const lat = p[0], lng = p[1], mx = 111320 * Math.cos(lat * Math.PI / 180), my = 110540;
+  let best = null;
+  bins.pieces.forEach((pc, pi) => {
+    for(let i = 1; i < pc.pts.length; i++){
+      const ax = (pc.pts[i-1][1] - lng) * mx, ay = (pc.pts[i-1][0] - lat) * my;
+      const dx = (pc.pts[i][1] - lng) * mx - ax, dy = (pc.pts[i][0] - lat) * my - ay, L2 = dx*dx + dy*dy;
+      const u = L2 ? Math.max(0, Math.min(1, -(ax*dx + ay*dy) / L2)) : 0;
+      const d = Math.hypot(ax + u*dx, ay + u*dy);
+      if(!best || d < best.d) best = {pi, d, along:pc.cum[i-1] + u * (pc.cum[i] - pc.cum[i-1])};
+    }
+  });
+  return best && best.d <= FISHED_SNAP_MAX_M ? best : null;
+}
+// Metres from a point to a polyline, flat-earth (as walkLineDist).
+function fishedLineDist(line, p){
+  const lat = p[0], lng = p[1], mx = 111320 * Math.cos(lat * Math.PI / 180), my = 110540;
+  let best = Infinity;
+  for(let i = 1; i < line.length; i++){
+    const ax = (line[i-1][1] - lng) * mx, ay = (line[i-1][0] - lat) * my;
+    const dx = (line[i][1] - lng) * mx - ax, dy = (line[i][0] - lat) * my - ay, L2 = dx*dx + dy*dy;
+    const u = L2 ? Math.max(0, Math.min(1, -(ax*dx + ay*dy) / L2)) : 0;
+    best = Math.min(best, Math.hypot(ax + u*dx, ay + u*dy));
+  }
+  return best;
+}
+
+/* What fishedRebuild() last drew from, and what it made:
+   fishedRiver: river id → {r, runs:[{b, ll}]}  (b = bucket, ll = one stretch)
+   fishedLake:  lake id → {n, poly}                                          */
+let fishedSig = null;
+const fishedRiver = new Map(), fishedLake = new Map();
+function fishedSigNow(){
+  // float.js loads after app.js: the first build can't trace floats, so its arrival changes the signature
+  const fl = typeof floatBuildRoute === "function";
+  return JSON.stringify([fl,
+    fbState.trips.map(t => t.kind === "river" ? [t.id, t.water, t.pos || 0, t.span || 0] : [t.id, t.kind, t.water]),
+    (fbState.floats || []).map(f => f && [f.id, f.section, f.completed, f.milesDone, Array.isArray(f.log) ? f.log.length : 0])]);
+}
+/* Rebuild the stretches if the book changed. Returns whether it did. */
+function fishedRebuild(){
+  const sig = fishedSigNow();
+  if(sig === fishedSig) return false;
+  fishedSig = sig;
+  const counts = new Map();             // river id → one Uint16Array of bin counts per piece
+  const riverOf = id => riverLayers[id] && riverLayers[id].river;
+  // One trip's marks: a Set of "piece:bin", so a trip counts once per bin whatever overlaps.
+  const markRange = (bins, seen, pi, a, b) => {
+    const pc = bins.pieces[pi]; if(!pc || pc.pts.length < 2) return;
+    a = Math.max(0, a); b = Math.min(pc.len, b); if(b < a) return;
+    const j0 = Math.min(pc.n - 1, Math.floor(a / pc.bl)), j1 = Math.min(pc.n - 1, Math.floor(b / pc.bl));
+    for(let j = j0; j <= j1; j++) seen.add(pi + ":" + j);
+  };
+  const commit = (r, bins, seen) => {
+    if(!seen.size) return;
+    let c = counts.get(r.id);
+    if(!c){ c = bins.pieces.map(pc => new Uint16Array(pc.n)); counts.set(r.id, c); }
+    seen.forEach(k => { const [pi, j] = k.split(":").map(Number); c[pi][j]++; });
+  };
+
+  fbState.trips.forEach(t => {
+    if(!fbTripHasSpot(t)) return;
+    const r = riverOf(t.water); if(!r) return;
+    const bins = fishedBinsOf(r), seen = new Set();
+    if(Array.isArray(t.span) && fbValidPt(t.span[0]) && fbValidPt(t.span[1])){
+      const s0 = fishedSnap(bins, t.span[0]), s1 = fishedSnap(bins, t.span[1]);
+      if(s0 && s1 && s0.pi === s1.pi){
+        markRange(bins, seen, s0.pi, Math.min(s0.along, s1.along) - FISHED_SPAN_PAD_M, Math.max(s0.along, s1.along) + FISHED_SPAN_PAD_M);
+      } else [s0, s1].forEach(s => { if(s) markRange(bins, seen, s.pi, s.along - FISHED_SPOT_M, s.along + FISHED_SPOT_M); });
+    } else {
+      const s = fishedSnap(bins, t.pos);
+      if(s) markRange(bins, seen, s.pi, s.along - FISHED_SPOT_M, s.along + FISHED_SPOT_M);
+    }
+    commit(r, bins, seen);
+  });
+
+  /* Floats. The route is float.js's own (floatBuildRoute: the section along
+     the line, put-in to take-out); a section it can't trace marks nothing. */
+  if(typeof floatBuildRoute === "function" && typeof floatPointAt === "function"){
+    const routes = new Map();
+    (fbState.floats || []).forEach(f => {
+      if(!f) return;
+      const sec = SECTIONS.find(s => s.id === f.section), r = sec && riverOf(sec.river); if(!r) return;
+      let lo = 0, hi = 1;
+      if(f.completed !== true){
+        const as = Array.isArray(f.log) ? f.log.map(x => x && x.a).filter(Number.isFinite) : [];
+        if(as.length){ lo = Math.min(...as); hi = Math.max(...as); }
+        else if(sec.miles > 0 && Number.isFinite(f.milesDone)) hi = f.milesDone / sec.miles;
+        else return;
+        lo = Math.max(0, Math.min(1, lo)); hi = Math.max(0, Math.min(1, hi));
+      }
+      if(hi <= lo) return;
+      if(!routes.has(sec.id)){ let rt = null; try{ rt = floatBuildRoute(sec); }catch(e){} routes.set(sec.id, rt); }
+      const route = routes.get(sec.id);
+      if(!route || route.error || !(route.len > 0)) return;
+      const a = floatPointAt(route, lo * route.len), b = floatPointAt(route, hi * route.len);
+      const slice = [a.ll].concat(route.pts.slice(a.i, b.i), [b.ll]);
+      // bounding box of the slice, padded, to skip most bins without measuring
+      let s = 90, w = 180, n = -90, e = -180;
+      slice.forEach(p => { s = Math.min(s, p[0]); n = Math.max(n, p[0]); w = Math.min(w, p[1]); e = Math.max(e, p[1]); });
+      const pl = FISHED_FLOAT_M / 110540, pg = FISHED_FLOAT_M / (111320 * Math.cos((s + n) * Math.PI / 360));
+      const bins = fishedBinsOf(r), seen = new Set();
+      bins.pieces.forEach((pc, pi) => {
+        if(pc.pts.length < 2) return;
+        for(let j = 0; j < pc.n; j++){
+          const m = fishedAt(pc, (j + 0.5) * pc.bl);
+          if(m[0] < s - pl || m[0] > n + pl || m[1] < w - pg || m[1] > e + pg) continue;
+          if(fishedLineDist(slice, m) <= FISHED_FLOAT_M) seen.add(pi + ":" + j);
+        }
+      });
+      commit(r, bins, seen);
+    });
+  }
+
+  // Bins → stretches: neighbouring bins of one bucket become one line.
+  fishedRiver.clear(); fishedIds.clear();
+  counts.forEach((c, id) => {
+    const r = riverOf(id), bins = fishedBinsOf(r), runs = [];
+    c.forEach((arr, pi) => {
+      const pc = bins.pieces[pi];
+      let j = 0;
+      while(j < arr.length){
+        const b = fishedBucket(arr[j]);
+        if(!b){ j++; continue; }
+        let k = j; while(k + 1 < arr.length && fishedBucket(arr[k + 1]) === b) k++;
+        runs.push({b, ll:fishedSlice(pc, j * pc.bl, (k + 1) * pc.bl)});
+        j = k + 1;
+      }
+    });
+    if(runs.length){ fishedRiver.set(id, {r, runs}); fishedIds.add(id); }
+  });
+  // Lakes: every trip counts for the whole lake.
+  const lakeN = new Map();
+  fbState.trips.forEach(t => { if(t.kind === "lake" && lakeShapes[t.water]) lakeN.set(t.water, (lakeN.get(t.water) || 0) + 1); });
+  fishedLake.clear();
+  lakeN.forEach((n, id) => {
+    const st = FISHED_STYLE[fishedBucket(n)];
+    fishedLake.set(id, {n, poly:L.polygon(lakeShapes[id].poly.getLatLngs(), {pane:"fishedPane", interactive:false,
+      fill:false, color:FISHED_COLOR, weight:3.5, opacity:st.op, lineJoin:"round"})});
+  });
+  return true;
+}
+// The band polylines for one river, in a pane, `extra` px wider than on the map.
+function fishedBands(d, pane, extra){
+  const w = tierWeight(d.r);
+  return d.runs.map(run => {
+    const st = FISHED_STYLE[run.b];
+    return L.polyline(run.ll, {pane, interactive:false, lineCap:"round", lineJoin:"round",
+      color:FISHED_COLOR, weight:Math.max(FISHED_MIN_W, w + st.dw) + (extra || 0), opacity:st.op});
+  });
+}
+/* Put on the map the stretches whose water is shown: a river's follow
+   tierShown(), a lake's the species filter. The chooser hides the pane
+   (css: body.zones-open), and the chip owns fishedLayer itself. */
+function syncFished(){
+  fishedRebuild();
+  fishedLayer.clearLayers();
+  fishedRiver.forEach(d => {
+    if(!tierShown(d.r)) return;
+    if(!d.lines) d.lines = fishedBands(d, "fishedPane", 0);
+    d.lines.forEach(l => fishedLayer.addLayer(l));
+  });
+  fishedLake.forEach((d, id) => { if(lakeSpeciesShown(id)) fishedLayer.addLayer(d.poly); });
+  const cap = document.getElementById("fished-cap");
+  if(cap) cap.hidden = !!(fishedRiver.size || fishedLake.size);
+}
+let fishedT = null;
+function fishedSoon(){
+  clearTimeout(fishedT);
+  fishedT = setTimeout(() => {
+    const before = [...fishedIds].sort().join();
+    if(!fishedRebuild()) return;
+    // a river newly let past the class filter (or no longer) needs the full pass
+    if([...fishedIds].sort().join() !== before) applyFilters(); else syncFished();
+    drawFocus();
+  }, 250);
+}
+// The chip: on or off, the fished rivers' exemption from the class filter goes with it.
+fishedLayer.on("add remove", () => {
+  const on = map.hasLayer(fishedLayer);
+  if(on === fishedChipOn) return;
+  fishedChipOn = on;
+  if(fishedIds.size) applyFilters();
+  drawFocus();
+});
+/* The spot for a ✓ Fished tap on a river: the blue dot's last fix, only when
+   it is fresh, accurate and on this river. Never asks for location. */
+function fbSpotNow(r){
+  if(!locLast || !(locLastAcc <= FISHED_POS_ACC_M)) return null;
+  const age = Date.now() - locLastAt;
+  if(!(age >= -5000 && age <= FISHED_POS_AGE_MS)) return null;
+  if(!(walkLineDist(r, locLast.lat, locLast.lng) <= FISHED_POS_LINE_M)) return null;
+  return {pos:[locLast.lat, locLast.lng]};
+}
+
 const tempShown = new Set();          // hidden rivers opened on purpose (search, gauge tap)
 const tierNow = new Map();            // river id → tierOf() for today
 function refreshTiers(){ RIVERS.forEach(r => tierNow.set(r.id, tierOf(r))); }
@@ -1964,15 +2267,16 @@ function tierPicked(r){
   if(speciesPick && r.id !== focusId && !speciesHas(r.id, speciesPick)) return false;
   const t = tierNow.get(r.id);
   /* A favourite is a persistent tempShown: you starred it, so a class filter
-     doesn't get to hide it. */
-  return fbIsFav(r.id) || (t ? tierFilter[t.tier] : tierFilter["3"]);
+     doesn't get to hide it. Water you've fished is the same while the
+     "Where I've fished" chip is on (WHERE I'VE FISHED above). */
+  return fbIsFav(r.id) || fishedExempt(r.id) || (t ? tierFilter[t.tier] : tierFilter["3"]);
 }
 /* "All" (the Other class) is some five hundred lines. Drawn at once they are
    seconds of work on a phone and a map of nothing but line, so Other rivers
    are drawn only where the map is looking, from OTHER_MIN_ZOOM in:
    otherInView holds the ones whose bounds meet the (padded) view, and the
    river in focus, so an opened river never vanishes from under its sheet.
-   tempShown and favourites are exempt too. Everything that asks tierShown()
+   tempShown, favourites and fished rivers (chip on) are exempt too. Everything that asks tierShown()
    — labels, the current, gauge dots, geometry fetches — follows the gate;
    syncOtherRivers() keeps it current on moveend. */
 const OTHER_MIN_ZOOM = 8;            // compare with >= : zoom is fractional
@@ -1987,7 +2291,7 @@ function riverBounds(r){
 const isOther = r => { const t = tierNow.get(r.id); return !t || t.tier === "3"; };
 function tierShown(r){
   if(!tierPicked(r)) return false;
-  if(tempShown.has(r.id) || fbIsFav(r.id) || !isOther(r)) return true;
+  if(tempShown.has(r.id) || fbIsFav(r.id) || fishedExempt(r.id) || !isOther(r)) return true;
   return otherInView.has(r.id);
 }
 const TIER_WEIGHT = {gold:5.5, "1":4.5, "2":3.6, "3":3};
@@ -4985,7 +5289,9 @@ function applyRiver(r){
 }
 function applyFilters(){
   otherInView = otherViewSet();
+  fishedRebuild();                     // first, so tierShown() sees this book's fished rivers
   RIVERS.forEach(applyRiver);
+  syncFished();
   syncGaugeDots(); syncLabels(); syncFlow(); refreshZoneCounts();
   syncLakeFilter();
   syncMarkers();
@@ -5014,7 +5320,7 @@ function syncOtherRivers(){
   otherInView = next;
   if(!changed.length) return;
   changed.forEach(id => { const r = riverLayers[id] && riverLayers[id].river; if(r) applyRiver(r); });
-  syncGaugeDots(); syncLabels(); syncFlow(); syncMarkers();
+  syncGaugeDots(); syncLabels(); syncFlow(); syncMarkers(); syncFished();
 }
 let otherT = null;
 function syncOtherLater(){
@@ -5151,11 +5457,15 @@ function fbCondHTML(t){
 /* One tap-logged trip: the ✓ Fished button and the walking card's "Start
    fishing" both come here, so the two can never log differently. Returns the
    trip, or null when it couldn't be saved. The open row is repainted only if
-   it is this water's (it may have been rebuilt since, by an import). */
-function fbLogTapTrip(kind, water){
+   it is this water's (it may have been rebuilt since, by an import).
+   `where` is the walking card's span; with none, a river trip takes the spot
+   the blue dot already has, if it is fresh and on this river (fbSpotNow).
+   Location is never asked for just to log a trip. */
+function fbLogTapTrip(kind, water, where){
   const rowKey = kind + "|" + water.id;
   const repaint = () => { if(fbRowFor === rowKey && fbRowPaint) fbRowPaint(); };
-  const t = fbAddTrip(kind, water.id, fbToday(), fbNowHM(), "tap", Date.now());
+  if(kind === "river" && !where) where = fbSpotNow(water);
+  const t = fbAddTrip(kind, water.id, fbToday(), fbNowHM(), "tap", Date.now(), null, null, where);
   // never "Trip logged" for a trip a reload would lose; always said, whatever the rate limit
   if(!t){ repaint(); fbWarnAt = Date.now(); fbToast(FB_FULL_MSG); return null; }
   if(typeof Metrics !== "undefined") Metrics.track("trip_logged", kind);
@@ -5208,6 +5518,7 @@ function fbShowRow(water, force, kind){
         ? `<span class="fbt-ask">Delete this trip${tracked ? " and its track" : ""}?</span><button type="button" class="fbt-btn fbt-danger" data-act="yes">Yes</button><button type="button" class="fbt-btn" data-act="no">No</button>`
         : showB + `<button type="button" class="fbt-btn" data-act="edit">Edit</button><button type="button" class="fbt-btn" data-act="del">Delete</button>`;
       return `<div class="fbt-row" data-trip="${fbEsc(t.id)}"><div class="fbt-main"><span class="fbt-when">${fbEsc(when)}</span>`+
+        (kind === "river" && !fbTripHasSpot(t) ? `<span class="fbt-nospot">No spot saved, not on the map</span>` : "")+
         (tracked ? `<span class="fbt-track">${fbEsc(typeof lakeTripSummary === "function" ? lakeTripSummary(t) : "Tracked")}</span>` : "")+
         (t.note ? `<span class="fbt-note">${fbEsc(t.note)}</span>` : "")+ fbCondHTML(t)+
         `</div><div class="fbt-acts">${acts}</div></div>`;
@@ -5580,7 +5891,7 @@ window.addEventListener("keydown", e => { if(e.key==="Escape" && bookEl.classLis
 /* ---------- Report an issue ----------
    Sends river, issue text, optional email and the app version to Supabase
    (js/config.js). Nothing else — no location. Draft survives a dropped signal. */
-const APP_VERSION = "flyroutes-v62";
+const APP_VERSION = "flyroutes-v63";
 const reportEl = $("#report"), rpForm = $("#report-form");
 let rpRiverId = null;
 function rpNames(){
@@ -6535,8 +6846,10 @@ TIER_KEYS.forEach(k => {
    P lots and fishing access) plus the OSM parking points, and "Hazards &
    closures" is falls/rapids/dams plus closed water — nobody wants one of a
    pair without the other. A chip reads "on" when its layers are on. A new map
-   layer is one more row, or one more layer in a row. */
+   layer is one more row, or one more layer in a row. "Where I've fished" is
+   the one chip that starts on (iconWanted). */
 const LAYER_CHIPS = [
+  ["fished",  "Where I’ve fished", [fishedLayer],                   FISHED_COLOR],
   ["ramps",   "Boat ramps",         [rampLayer],                     "#e07b1a"],
   ["access",  "Parking &amp; access", [wadeLayer, poiLayers.parking], "#5b6e3a"],
   ["gauges",  "Gauges",             [gaugeLayer],                    "#2b7fb8"],
@@ -6601,7 +6914,7 @@ function refreshSpeciesCount(){
   if(!speciesPick){ el.hidden = true; el.innerHTML = ""; return; }
   const n = speciesCounts(), sp = SPECIES_LIST.find(s => s.key === speciesPick) || {label:speciesPick};
   // rivers with the fish that the class filter keeps off the map (a favourite or a river opened on purpose never is)
-  const off = RIVERS.filter(r => speciesHas(r.id, speciesPick) && !tempShown.has(r.id) && !fbIsFav(r.id)
+  const off = RIVERS.filter(r => speciesHas(r.id, speciesPick) && !tempShown.has(r.id) && !fbIsFav(r.id) && !fishedExempt(r.id)
     && !tierFilter[(tierNow.get(r.id) || {tier:"3"}).tier]);
   el.hidden = false;
   el.innerHTML = `<b>${fbEsc(sp.label)}</b> · ${(n.by[speciesPick] || 0).toLocaleString()} waters · `+
@@ -6632,6 +6945,7 @@ tierCtl.onAdd = function(){
     `<div id="layerchips" class="chipcol menupanel" role="group" aria-label="Map icons shown" hidden>`+
     LAYER_CHIPS.map(([id,label,,c]) =>
       `<button data-layer="${id}" aria-pressed="false" style="--tc:${c}">${label}</button>`+
+      (id === "fished" ? `<div class="chip-cap" id="fished-cap">Log a trip with ✓ Fished to see it here</div>` : "")+
       ICON_SUBS.filter(x => x[4] === id).map(([sid,sl,,sc]) =>
         `<button data-layer="${sid}" class="sub" aria-pressed="false" hidden style="--tc:${sc}">${sl}</button>`).join("")
     ).join("")+
@@ -6658,7 +6972,7 @@ tierCtl.onAdd = function(){
   // Labels carry a count so a closed menu still says what is on the map.
   refreshMenuCounts = () => {
     const nt = TIER_KEYS.filter(k => tierFilter[k]).length;
-    const nl = LAYER_CHIPS.filter(([id]) => chipOn(id)).length;     // chips, not layers: out of 8
+    const nl = LAYER_CHIPS.filter(([id]) => chipOn(id)).length;     // chips, not layers: out of 9
     const sp = speciesPick && SPECIES_LIST.find(s => s.key === speciesPick);
     menus[0].querySelector(".mcount").textContent = "\u00B7 " + nt + (sp ? " \u00B7 " + (sp.short || sp.label) : "");
     menus[1].querySelector(".mcount").textContent = "\u00B7 " + nl;
@@ -6713,8 +7027,8 @@ syncIconChips();
    function, iconWanted(), computed from:
 
      1. The user's own choice: a Map Icons chip, or "Show on map" on a
-        float section. Everything is off at launch and nothing is
-        remembered between launches. Choices are per chip (LAYER_CHIPS),
+        float section. Everything is off at launch except "Where I've
+        fished", and nothing is remembered between launches. Choices are per chip (LAYER_CHIPS),
         not per layer: a chip's layers always come and go together.
      2. River focus: while a river's sheet is open, its access points,
         parking, bridges and the safety layers come on and the gauges step
@@ -6754,6 +7068,8 @@ function focusSays(id){
 function iconWanted(id){
   const it = ICON_BY_ID[id];
   if(it.parent && !iconWanted(it.parent)) return false;    // an option goes with its chip
+  // on until the user says otherwise; focus and close zoom have no say in it
+  if(id === "fished") return iconChoice.fished !== false;
   const f = focusSays(id);
   if(f !== null) return f;
   if(iconChoice[id]) return true;
@@ -6837,6 +7153,9 @@ function drawFocus(){
   const opt = {pane:"focusPane", interactive:false, lineCap:"round", lineJoin:"round", smoothFactor:1.2};
   focusDrawn = L.layerGroup([
     L.polyline(ll, {...opt, color:FOCUS_GOLD, weight:w + 14, opacity:.25}),   // soft glow
+    /* its fished stretches, under the casing and as much wider than it as the
+       map's band is wider than the line, so they still show while the rest fades */
+    ...(fishedChipOn && fishedRiver.has(r.id) ? fishedBands(fishedRiver.get(r.id), "focusPane", 6) : []),
     L.polyline(ll, {...opt, color:FOCUS_GOLD, weight:w + 6,  opacity:.95}),   // the casing
     L.polyline(ll, {...opt, color:riverColor(r), weight:w, opacity:.95}),
     // per-reach trout colours stay on top, exactly as on the real line
@@ -6993,7 +7312,8 @@ function nudgeWanted(){
     && !sheet.classList.contains("open")
     && !document.body.classList.contains("touring")
     && !(typeof welcomePending === "function" && welcomePending())
-    && !LAYER_CHIPS.some(([id]) => chipOn(id));
+    // "Where I've fished" starts on, so it isn't an icon the user chose: it doesn't count
+    && !LAYER_CHIPS.some(([id]) => id !== "fished" && chipOn(id));
 }
 function iconNudge(){
   clearTimeout(nudgeT);
@@ -7072,9 +7392,10 @@ new MutationObserver(iconNudge).observe(document.body, {attributes:true, attribu
 
    The blue dot itself isn't saved: its position lives in this closure for as
    long as the dot is drawn, not in localStorage, not in a URL, and not in
-   anything the analytics script can see. The one exception is a lake trip
+   anything the analytics script can see. The exceptions are a lake trip
    the user starts on purpose (laketrip.js): its track is saved on this
-   phone, in the Field Book. Don't promise "never sent" anywhere — trips are
+   phone, in the Field Book; and a ✓ Fished river trip, which saves the spot
+   it was logged from (or the walking card's walked stretch), on this phone. Don't promise "never sent" anywhere — trips are
    planned to sync to the owner's database once accounts exist.
 
    The same fixes feed the walking detector (walkOnFix, below locFix): walk
@@ -7089,6 +7410,7 @@ const LOC_ICON = `<svg viewBox="0 0 24 24" width="24" height="24" fill="none" st
 let locState = "off";               // "off" | "following" | "located"
 let locWatch = null;                // watchPosition id while a watch is live
 let locLast = null;                 // latest fix, in memory only
+let locLastAcc = Infinity, locLastAt = 0;   // its accuracy (m) and time: ✓ Fished takes it only fresh and tight (fbSpotNow)
 let locFirst = true;
 let locDot = null, locAcc = null, locBtn = null, locPillT = null;
 
@@ -7120,7 +7442,7 @@ function locSetState(s){
 function locClear(){
   if(locDot){ map.removeLayer(locDot); locDot = null; }
   if(locAcc){ map.removeLayer(locAcc); locAcc = null; }
-  locLast = null;
+  locLast = null; locLastAcc = Infinity; locLastAt = 0;
 }
 function locStop(){
   if(locWatch !== null && navigator.geolocation) navigator.geolocation.clearWatch(locWatch);
@@ -7214,6 +7536,8 @@ function locArrive(ll){
 }
 function locFix(pos){
   const ll = locDraw(pos.coords);
+  locLastAcc = typeof pos.coords.accuracy === "number" ? pos.coords.accuracy : Infinity;
+  locLastAt = typeof pos.timestamp === "number" && isFinite(pos.timestamp) ? pos.timestamp : Date.now();
   const arrive = locArriveAt; locArriveAt = 0;   // a launch arrival is the first fix's to take, or nobody's
   if(locFirst){
     locFirst = false;
@@ -7265,6 +7589,7 @@ const WALK_BOX_PAD_M = 100;         // bbox prefilter padding
 let walkPrev = null;                // last accepted fix {lat, lng, t}
 let walkRun = null;                 // {id, start, last, from, anchor, len, span}
 let walkShownId = null;             // river the card is offering, while it shows
+let walkShownFrom = null;           // where that river's run started: one end of the trip's span
 let walkMem = null;                 // {day, ids, last}: today's offers, mirrored to localStorage
 const walkBoxes = new Map();        // river id → {c: the coords it was built from, box}
 
@@ -7385,9 +7710,11 @@ function walkOnFix(pos){
     run.span = Math.max(run.span, walkDist(run.from[0], run.from[1], lat, lng));
   } else walkRun = {id:r.id, start:t, last:t, from:[lat, lng], anchor:[lat, lng], len:0, span:0};
   if(walkRun.last - walkRun.start >= WALK_RUN_MS && walkRun.len >= WALK_RUN_M && walkRun.span >= WALK_SPAN_M){
+    const from = walkRun.from;
     walkRun = null;
     walkRemember(r.id, t);          // shown counts as asked, whatever the answer
     walkShow(r);
+    walkShownFrom = from;           // after walkShow: Start fishing makes it the span's first end
   }
 }
 const walkAsk = document.body.appendChild(document.createElement("div"));
@@ -7401,9 +7728,11 @@ function walkShow(r){
   walkAsk.querySelector("#wa-no").addEventListener("click", walkHide);
   walkAsk.classList.add("show");
 }
-function walkHide(){ walkShownId = null; walkAsk.classList.remove("show"); }
+function walkHide(){ walkShownId = null; walkShownFrom = null; walkAsk.classList.remove("show"); }
 // Open the river framed on where you stand, then log the trip exactly as ✓ Fished does.
 function walkStart(id){
+  // the walked stretch, from the run's first fix to here: read before walkHide clears it
+  const from = walkShownFrom, here = locLast ? [locLast.lat, locLast.lng] : null;
   walkHide();
   const r = RIVERS.find(x => x.id === id); if(!r) return;
   if(typeof closeSearch === "function" && walkShowing("#search")) closeSearch();
@@ -7419,7 +7748,7 @@ function walkStart(id){
       goTo(map.unproject(map.project(locLast, tz).add(size.divideBy(2).subtract(mid)), tz), tz);
     }
   }
-  fbLogTapTrip("river", r);
+  fbLogTapTrip("river", r, from && here ? {span:[from, here]} : null);
 }
 function locError(e){
   if(e.code === 1){ locStop(); locPerm = "denied"; locBlockedSay(); }
@@ -7477,7 +7806,7 @@ const zoomCtl = L.control.zoom({position:"bottomright"}).addTo(map);
 const locAsk = document.body.appendChild(document.createElement("div"));
 locAsk.id = "locask"; locAsk.setAttribute("role", "dialog"); locAsk.setAttribute("aria-label", "Show where you are");
 locAsk.innerHTML = `<div class="la-ic">${LOC_ICON}</div><div class="la-body"><h3>Show where you are?</h3>
-  <p>See your position on the map while you drive and fish. The blue dot isn\u2019t saved. If you record a lake trip, its track is saved on this phone, in your Field Book.</p>
+  <p>See your position on the map while you drive and fish. The blue dot isn\u2019t saved. If you record a lake trip, its track is saved on this phone, in your Field Book, and a \u2713 Fished river trip saves the spot it was logged from, on this phone.</p>
   <div class="la-btns"><button type="button" id="la-yes">Turn on location</button><button type="button" id="la-no">Not now</button></div></div>`;
 document.getElementById("la-yes").addEventListener("click", () => {
   locAsk.classList.remove("show"); locPrefSet("on");
@@ -7611,6 +7940,8 @@ function refreshZoneCounts(){
   });
 }
 applyFilters();
+syncIconLayers();       // the one Map Icons chip that starts on: "Where I've fished"
+fishedSoon();           // again once float.js has loaded, so finished floats can be traced
 
 syncMarkers();          // seed marker groups for the starting zoom
 loadPublicLand();
