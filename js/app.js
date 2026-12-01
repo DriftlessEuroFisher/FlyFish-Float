@@ -3252,12 +3252,55 @@ function repaintGauges(){ Object.keys(gaugeDots).forEach(k=>gaugeDots[k].setIcon
    limited entry) and gets a dashed outline. XA (closed) and UK (unknown)
    are left off — a closed parcel shaded green is worse than none.
 
+   Only ownership records: FeatClass Fee (the agency owns the ground) and
+   Easement (it holds an access right over it). PAD-US also carries
+   Designation and Proclamation records — an Area of Critical Environmental
+   Concern, a roadless area, a Wild and Scenic corridor, a national forest's
+   proclaimed boundary — drawn as one outline over whatever ownership lies
+   inside, private included. Asking with no FeatClass filter shaded BLM's
+   129,369-acre Snake River ACEC over the whole South Fork corridor in Swan
+   Valley, private bank along US-26 and all.
+
+   That's also why this reads PAD-US 4.1's Protection_Mechanism_Category
+   layer and NOT the PADUS_Public_Access service it used to. That service is
+   flattened: where a designation overlaps a fee parcel the fee polygon is
+   cut out, so inside the BWCAW, Jedediah Smith or any roadless area the only
+   record left is the designation, and a Fee-only filter there leaves holes
+   in the national forests. Here every record keeps its full shape, so the
+   forest's own Fee polygon covers its wilderness.
+
+   One exception: Minnesota's WMAs and AMAs. PAD-US 4.1 holds all 69 of
+   the MN DNR Fish and Wildlife units it has as Designations with no Fee
+   record under them (Whitewater WMA, 27,454 state-owned acres along the
+   Whitewater, has nothing else there). By statute these are units of
+   state-acquired land, fee or angling easement, not an outline over
+   mixed ownership, so they're let through. The rule is narrow by name:
+   another state's designations stay out.
+
+   This layer stores the manager and designation as codes (USFS, SFW, NF,
+   SCA). The names come from the layer's own coded-value domains, fetched
+   once and written onto each feature as MngNm_Desc / DesTp_Desc — the same
+   names padClass() and the popup always read.
+
    Loaded per-viewport rather than all at once: these are detailed
    polygons and the whole multi-state set would be many megabytes. At
    wider zooms only the big units are requested, so the map stays legible
    and the response stays under the service's record cap.
    ============================================================ */
-const PADUS_URL = "https://services.arcgis.com/v01gqwM5QqNysAAi/ArcGIS/rest/services/PADUS_Public_Access/FeatureServer/0/query";
+const PADUS_LAYER = "https://services.arcgis.com/v01gqwM5QqNysAAi/ArcGIS/rest/services/Protection_Mechanism_Category_PADUS/FeatureServer/0";
+const PADUS_URL = PADUS_LAYER + "/query";
+let padDomains = null;
+async function padusDomains(){
+  if(padDomains) return padDomains;
+  const j = await fetchJSON(PADUS_LAYER + "?f=json", 20000);
+  const d = {};
+  (j.fields || []).forEach(f => {
+    const cv = f.domain && f.domain.codedValues;
+    if(cv){ d[f.name] = {}; cv.forEach(c => d[f.name][c.code] = String(c.name).trim()); }
+  });
+  if(!d.Mang_Name || !d.Des_Tp) throw new Error("PAD-US domains missing");
+  return padDomains = d;
+}
 const PUBLIC_LAND_MIN_ZOOM = 8;
 const publicLand = L.layerGroup();               // off at launch, like every Map Icons layer
 let padusKey = null, padusBusy = false;
@@ -3319,14 +3362,21 @@ async function loadPublicLand(){
   if(key === padusKey || padusBusy) return;
   padusBusy = true;
   try{
-    const where = `Pub_Access IN ('OA','RA')` + (minAc ? ` AND GIS_Acres >= ${minAc}` : "");
+    const where = `Pub_Access IN ('OA','RA') AND (FeatClass IN ('Fee','Easement')`+
+      ` OR (FeatClass = 'Designation' AND State_Nm = 'MN' AND Mang_Name = 'SFW'`+
+      ` AND (Unit_Nm LIKE '%Wildlife Management Area%' OR Unit_Nm LIKE '%Aquatic Management Area%')))` + (minAc ? ` AND GIS_Acres >= ${minAc}` : "");
     const url = `${PADUS_URL}?where=${encodeURIComponent(where)}`+
       `&geometry=${b.getWest()},${b.getSouth()},${b.getEast()},${b.getNorth()}`+
       `&geometryType=esriGeometryEnvelope&inSR=4326&spatialRel=esriSpatialRelIntersects`+
-      `&outFields=Unit_Nm,Pub_Access,MngNm_Desc,MngTp_Desc,DesTp_Desc,GIS_Acres`+
+      `&outFields=Unit_Nm,Pub_Access,Mang_Name,Des_Tp,GIS_Acres`+
       `&returnGeometry=true&outSR=4326&maxAllowableOffset=${z>=12?0.0002:0.0006}`+
       `&geometryPrecision=5&resultRecordCount=1200&f=geojson`;
-    const j = await fetchJSON(url, 20000);
+    const [dom, j] = await Promise.all([padusDomains(), fetchJSON(url, 20000)]);
+    (j.features || []).forEach(f => {
+      const p = f.properties || (f.properties = {});
+      p.MngNm_Desc = dom.Mang_Name[p.Mang_Name] || p.Mang_Name || "";
+      p.DesTp_Desc = dom.Des_Tp[p.Des_Tp] || p.Des_Tp || "";
+    });
     publicLand.clearLayers();
     L.geoJSON(j, {
       pane: "landPane",
