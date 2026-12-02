@@ -25,7 +25,7 @@
    ============================================================ */
 const ZONES = [
   {
-    id:"id", kind:"state", count:62,
+    id:"id", kind:"state", count:120, /* id idfg count: +58 (was 62) */
     label:"Idaho", short:"Idaho", sub:"Henry's Fork, Salmon, Teton & Swan Valley, the Panhandle",
     bounds:[[41.997,-117.0885],[48.99,-110.9986]],
     rings:[

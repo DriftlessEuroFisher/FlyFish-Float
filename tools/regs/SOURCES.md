@@ -39,7 +39,7 @@ season windows).
 | New Mexico DGF Rules & Info | 2026–27 | Apr 1 2026 – Mar 31 2027 | Mar 2027 | 11 rivers | `rockies/regs/east_assemble.py` |
 | Arizona AZGFD regulations | 2025 & 2026 (amended Jan 2026) | 2025–2026 | Dec 2026 – Jan 2027 | 7 + 2 Grand Canyon | `rockies/regs/east_assemble.py` |
 | Nevada NDOW CR 25-16 | 2026–27 | Jan 1 2026 – Dec 31 2027 | Sep–Dec 2027 | 5 + 3 Great Basin | `rockies/regs/east_assemble.py` |
-| Idaho IDFG Seasons & Rules | 2025–2027, 2nd ed. (2026) | through 2027 | Dec 2027 (2028–30 rules) | 33 rivers, 1 lake | **hand-entered** + `lakes/` |
+| Idaho IDFG Seasons & Rules | 2025–2027, 2nd ed. (2026) | through 2027 | Dec 2027 (2028–30 rules) | 91 rivers, 189 lakes | **hand-entered** + `idrivers/` + `lakes/` |
 | Wyoming WGFD Chapter 46 | effective Jan 1 2026 | until amended | each winter, check WGFD news | 41 rivers, 1 lake | `wy/` |
 | Iowa DNR Trout Stream Search | live web pages, dated per stream | n/a | any time | 72 trout streams | `iowa/dnr_trout.py` |
 | Iowa DNR fishing booklet | 2026 | 2026 | Nov 2026 | 3 lakes | `iowa/lakes/build.py` |
@@ -213,6 +213,11 @@ since 2026-11-17; see *Minnesota rivers* below.) The app shows those without a r
   - **Hand-entered:** the Teton Valley (21) and Swan Valley (12) rivers carry
     `parkRegs` with `parkRegsSrc:"idfg"`, Upper Snake Region, outside any fence.
   - Idaho's row of `access-laws.js` (p. 12).
+  - **58 IDFG-entry streams** (2026-12-01): `idrivers/regs.py` re-reads the PDF by font →
+    `regs.json`, checked by `regs_check.py` (2,492 fragments), written by `idrivers/apply.py`,
+    fence "idaho idfg streams", `parkRegsSrc:"idaho"`.
+  - **189 lakes** across four passes: `lakes/idaho/idaho.py` (`_check` on load; pass 4 in
+    `pass4/specs4.py`), fence "state lakes"; region general rules from `lakes/idaho/general.json`.
 
 ### Wyoming — WGFD *Chapter 46 Fishing Regulations* (effective January 1, 2026)
 - **URL:** https://wgfd.wyo.gov/media/32906/download?inline= (most-fetched in the logs;

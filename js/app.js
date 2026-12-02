@@ -2582,7 +2582,7 @@ Object.assign(PARK_INFO, {
    regulation text (the original western set), so only still water reads it. */
 Object.assign(PARK_INFO, {
   idaho: {zone:"id", sub:"", heading:"Regulations", labelZoom:8, badge:"IDFG · 2025–27",
-    note:`From Idaho Fish and Game's <b>2025–2027 Fishing Seasons &amp; Rules</b> (2nd edition) — the water's own special rule in the Upper Snake Region.`,
+    note:`From Idaho Fish and Game's <b>2025–2027 Fishing Seasons &amp; Rules</b> (2nd edition) — the water's own special rule, then its region's general rules.`,
     licence:"<b>Idaho fishing licence</b>, required at 14 and older",
     regBody:"Idaho Fish and Game",
     footer:`🎣 <b>Idaho</b>: any person 14 years of age or older must buy a fishing licence. Rules are set by region; a water's special rule replaces the regional general rule for the items it lists.`,
@@ -3996,7 +3996,7 @@ let geomSweeps = 0;
 
    Two guards on what may be refined:
 
-   * `iadnr` / `iawt` / `widnr` / `midnr` / `wgfd` / `pfbc` / `nydec` / `vdwr` / `mdc` / `mdfw` / `wvdnr` / `ctdeep` / `vtfw` rivers are never touched. Those lines are the state
+   * `iadnr` / `iawt` / `widnr` / `midnr` / `wgfd` / `pfbc` / `nydec` / `vdwr` / `mdc` / `mdfw` / `wvdnr` / `idfg` / `ctdeep` / `vtfw` rivers are never touched. Those lines are the state
      fisheries agency's own drawing of the reach that is *designated trout
      water*, which is a different claim from "where the channel runs", and
      NHD would happily replace it with the whole creek or the wrong Bear
@@ -4090,7 +4090,7 @@ async function refineRiver(r){
      sources along one channel fragments the line wherever they disagree by
      more than REFINE_BUFFER_KM. The baked OSM line is simplified (40 m, 80 m
      in Alaska); the refinement is the same ways at full resolution. */
-  if(r.geom === "iadnr" || r.geom === "iawt" || r.geom === "widnr" || r.geom === "midnr" || r.geom === "wgfd" || r.geom === "pfbc" || r.geom === "nydec" || r.geom === "vdwr" || r.geom === "mdc" || r.geom === "mdfw" || r.geom === "wvdnr" || r.geom === "ctdeep" || r.geom === "vtfw" || r.geom === "trout_dist" || r.geom === "wvva"){ layer.refined = true; return; }
+  if(r.geom === "iadnr" || r.geom === "iawt" || r.geom === "widnr" || r.geom === "midnr" || r.geom === "wgfd" || r.geom === "pfbc" || r.geom === "nydec" || r.geom === "vdwr" || r.geom === "mdc" || r.geom === "mdfw" || r.geom === "idfg" || r.geom === "wvdnr" || r.geom === "ctdeep" || r.geom === "vtfw" || r.geom === "trout_dist" || r.geom === "wvva"){ layer.refined = true; return; }
   layer.refining = true;
   const ck = "nhdfine:" + r.id;
   const cached = store.get(ck);
@@ -4474,7 +4474,7 @@ function rulesCardHTML(r){
      and a tag may apply to one reach only. State rivers' parkRegs end with the
      state's standard rule, so scanning stops at its heading. */
   let txt = (r.troutRegs || "") + " " + (r.parkRegs || "");
-  const cut = /<b>[^<]*(standard|statewide)[^<]*<\/b>/i.exec(txt);
+  const cut = /<b>[^<]*(standard|statewide|region general rules)[^<]*<\/b>/i.exec(txt);
   if(cut) txt = txt.slice(0, cut.index);
   txt = txt.replace(/<[^>]*>/g, " ").replace(/&amp;/g, "&").replace(/\s+/g, " ");
   const TAGS = [
@@ -5999,7 +5999,7 @@ window.addEventListener("keydown", e => { if(e.key==="Escape" && bookEl.classLis
 /* ---------- Report an issue ----------
    Sends river, issue text, optional email and the app version to Supabase
    (js/config.js). Nothing else — no location. Draft survives a dropped signal. */
-const APP_VERSION = "flyroutes-v65";
+const APP_VERSION = "flyroutes-v66";
 const reportEl = $("#report"), rpForm = $("#report-form");
 let rpRiverId = null;
 function rpNames(){
